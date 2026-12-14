@@ -28,7 +28,7 @@ label{display:grid;grid-template-columns:1fr 1.2fr;align-items:center;gap:8px}
 .p.off{opacity:.45}
 .team0{box-shadow:inset 0 -4px #4ea8f2}.team1{box-shadow:inset 0 -4px #f2714e}
 .board{flex:1;min-height:260px;background:#0b3b29;border-radius:14px;overflow:auto;position:relative;direction:ltr}
-.stage{position:relative;margin:auto}
+.stage{position:absolute}
 .tile{background:#fdf8ec;border:1px solid #555;border-radius:5px;display:flex;overflow:hidden;box-shadow:0 2px 3px #0006;direction:ltr}
 .tile.v{flex-direction:column}
 .half{flex:1;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);padding:8%;min-width:0;min-height:0}
@@ -158,59 +158,161 @@ const PIPS = [[], [4], [2, 6], [2, 4, 6], [0, 2, 6, 8], [0, 2, 4, 6, 8], [0, 2, 
 const half = (n) => `<div class="half">${Array.from({ length: 9 }, (_, i) => (PIPS[n].includes(i) ? '<i></i>' : '<span></span>')).join('')}</div>`;
 const tile = (a, b, cls = '', attr = '') => `<div class="tile ${cls}" ${attr}>${half(a)}${half(b)}</div>`;
 
-// يرسم السلسلة أفقياً، والجهتين العلوية والسفلية من أول دبل
-function board(g) {
-  const U = 28, items = [], slots = [];
-  const add = (x, y, w, h, t, vertical) => items.push({ x, y, w, h, t, vertical });
-  let x = 0, spinX = 0;
-  g.chain.forEach((t, i) => {
-    const d = t[0] === t[1], w = d ? U : 2 * U, h = d ? 2 * U : U;
-    add(x, -h / 2, w, h, t, d);
-    if (i === g.spinner) spinX = x + w / 2;
-    x += w + 2;
-  });
-  const arm = (list, dir) => {
-    let y = dir * U;
-    for (const [inner, outer] of list) {
-      const d = inner === outer, w = d ? 2 * U : U, h = d ? U : 2 * U;
-      add(spinX - w / 2, dir < 0 ? y - h : y, w, h, dir < 0 ? [outer, inner] : [inner, outer], !d);
-      y += dir * (h + 2);
-    }
-    return y;
-  };
-  const upY = arm(g.up, -1), downY = arm(g.down, 1);
+// ===== رسم الطاولة: القطع بحجم ثابت، والسلسلة تلتف إذا وصلت للحافة =====
+const U = 30, GAP = 2;
+const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // يمين، تحت، يسار، فوق
 
+// نتذكر أول قطعة في الجولة عشان ما تتحرك السلسلة من مكانها
+function anchorIndex(g) {
+  const id = `anchor-${S.code}-${g.round}`;
+  if (g.chain.length === 1) store.set(id, key(g.chain[0]));
+  const saved = store.get(id);
+  const i = g.chain.findIndex((t) => key(t) === saved || `${t[1]}-${t[0]}` === saved);
+  return i >= 0 ? i : (g.spinner ?? Math.floor((g.chain.length - 1) / 2));
+}
+
+const overlaps = (a, b) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+
+// مكان قطعة جنب آخر قطعة في الذراع، باتجاه d
+function candidate(arm, isDouble, d) {
+  const r = arm.last, [hx, hy] = DIRS[arm.h], [dx, dy] = DIRS[d];
+  // مركز المربع الطرفي لآخر قطعة
+  const cx = r.x + r.w / 2 + hx * (r.w - U) / 2, cy = r.y + r.h / 2 + hy * (r.h - U) / 2;
+  const along = isDouble ? U : 2 * U, across = isDouble ? 2 * U : U;
+  const w = dx ? along : across, h = dx ? across : along;
+  const x = dx > 0 ? r.x + r.w + GAP : dx < 0 ? r.x - GAP - w : cx - w / 2;
+  const y = dy > 0 ? r.y + r.h + GAP : dy < 0 ? r.y - GAP - h : cy - h / 2;
+  return { x, y, w, h };
+}
+
+// هل فيه طريق للقطع الجاية بعد هذا المكان؟ (عشان ما تنحشر السلسلة)
+function escapes(arm, c, placed, half_, depth) {
+  if (!depth) return true;
+  const next = { ...arm };
+  commit(next, c);
+  const all = [...placed, c.r];
+  return [next.h, (next.h + 1) % 4, (next.h + 3) % 4].some((d) => {
+    const n = { d, r: candidate(next, false, d) };
+    return fits(n.r, all, half_, next.last) && escapes(next, n, all, half_, depth - 1);
+  });
+}
+
+// نترك مسافة واضحة بين الصفوف، إلا مع القطعة اللي بنلزق فيها
+const SPACE = 7;
+const fits = (r, placed, half_, last) => {
+  const wide = { x: r.x - SPACE, y: r.y - SPACE, w: r.w + 2 * SPACE, h: r.h + 2 * SPACE };
+  const near = (p) => overlaps(p, p.x === last.x && p.y === last.y ? r : wide);
+  return r.x >= -half_ && r.x + r.w <= half_ && !placed.some(near);
+};
+
+function place(arm, isDouble, placed, half_) {
+  const horizontal = arm.h % 2 === 0;
+  let order;
+  if (horizontal) order = [arm.h, arm.v, (arm.v + 2) % 4];
+  else if (arm.run < arm.minRun) order = [arm.h, arm.back, (arm.back + 2) % 4];
+  else order = [arm.back, (arm.back + 2) % 4, arm.h];
+  const all = order.map((d) => ({ d, r: candidate(arm, isDouble, d) }));
+  const valid = all.filter((c) => fits(c.r, placed, half_, arm.last));
+  return valid.find((c) => escapes(arm, c, placed, half_, 3)) || valid[0] || { ...all[0], bad: true };
+}
+
+function commit(arm, c) {
+  if (c.d % 2 === 0) { arm.back = (c.d + 2) % 4; arm.run = 0; }
+  else arm.run = c.d === arm.h ? arm.run + 1 : 1;
+  arm.h = c.d;
+  arm.last = c.r;
+}
+
+// إذا ما وسعت الطاولة (نادر)، نوسّعها شوي بدل ما تتراكب القطع
+function layout(g, width) {
+  let out;
+  for (let extra = 0; extra <= 40 * U; extra += 2 * U) {
+    out = arrange(g, width + extra);
+    if (!out.bad) break;
+  }
+  return out;
+}
+
+function arrange(g, width) {
+  const half_ = Math.max(width - 12, 10 * U) / 2;
+  const items = [], arms = {};
+  let bad = false;
+  if (!g.chain.length) return { items, arms, half_ };
+  const a = anchorIndex(g), first = g.chain[a], d0 = first[0] === first[1];
+  const root = { x: d0 ? -U / 2 : -U, y: d0 ? -U : -U / 2, w: d0 ? U : 2 * U, h: d0 ? 2 * U : U };
+  items.push({ ...root, t: first });
+  const make = (from, h, v, back, minRun) => ({ last: from, h, v, back, minRun, run: 0 });
+  arms.right = make(root, 0, 1, 2, 1);
+  arms.left = make(root, 2, 3, 0, 1);
+  // كل ذراع: [القيمة الداخلية، القيمة الخارجية]
+  const lists = {
+    right: g.chain.slice(a + 1),
+    left: g.chain.slice(0, a).reverse().map((t) => [t[1], t[0]]),
+    up: g.up, down: g.down,
+  };
+  let spinRect = g.spinner === a ? root : null;
+  const longest = Math.max(...Object.values(lists).map((l) => l.length));
+  for (let i = 0; i <= longest; i++) {
+    for (const side of ['right', 'left', 'up', 'down']) {
+      if ((side === 'up' || side === 'down') && !arms[side] && spinRect) {
+        arms[side] = side === 'up' ? make(spinRect, 3, 3, 0, 2) : make(spinRect, 1, 1, 2, 2);
+      }
+      const t = lists[side][i], arm = arms[side];
+      if (!t || !arm) continue;
+      const [inner, outer] = t;
+      const c = place(arm, inner === outer, items, half_);
+      bad = bad || !!c.bad;
+      commit(arm, c);
+      items.push({ ...c.r, t: c.d >= 2 ? [outer, inner] : [inner, outer] });
+      const index = side === 'right' ? a + 1 + i : side === 'left' ? a - 1 - i : -1;
+      if (index >= 0 && index === g.spinner) spinRect = c.r;
+    }
+  }
+  // لو الدبل ما عليه قطع فوق أو تحت بعد
+  if (spinRect) {
+    arms.up = arms.up || make(spinRect, 3, 3, 0, 2);
+    arms.down = arms.down || make(spinRect, 1, 1, 2, 2);
+  }
+  return { items, arms, half_, bad };
+}
+
+function board(g, width) {
+  const { items, arms, half_ } = layout(g, width);
+  const slots = [];
   if (selected && g.canAct) {
     for (const m of g.moves.filter((m) => key(m.tile) === selected)) {
       if (m.side === 'first') slots.push({ x: -U, y: -U / 2, w: 2 * U, h: U, side: m.side });
-      if (m.side === 'left') slots.push({ x: -2 * U - 4, y: -U / 2, w: 2 * U, h: U, side: m.side });
-      if (m.side === 'right') slots.push({ x, y: -U / 2, w: 2 * U, h: U, side: m.side });
-      if (m.side === 'up') slots.push({ x: spinX - U / 2, y: upY - 2 * U, w: U, h: 2 * U, side: m.side });
-      if (m.side === 'down') slots.push({ x: spinX - U / 2, y: downY, w: U, h: 2 * U, side: m.side });
+      else if (arms[m.side]) {
+        const c = place(arms[m.side], m.tile[0] === m.tile[1], [...items, ...slots], half_);
+        slots.push({ ...c.r, side: m.side });
+      }
     }
   }
   const all = [...items, ...slots];
   if (!all.length) return { html: '', w: 0, h: 0 };
-  const minX = Math.min(...all.map((i) => i.x)) - 8, minY = Math.min(...all.map((i) => i.y)) - 8;
-  const w = Math.max(...all.map((i) => i.x + i.w)) - minX + 8;
-  const h = Math.max(...all.map((i) => i.y + i.h)) - minY + 8;
+  const minX = Math.min(...all.map((i) => i.x)) - 6, minY = Math.min(...all.map((i) => i.y)) - 6;
+  const w = Math.max(...all.map((i) => i.x + i.w)) - minX + 6;
+  const h = Math.max(...all.map((i) => i.y + i.h)) - minY + 6;
   const pos = (i) => `left:${i.x - minX}px;top:${i.y - minY}px;width:${i.w}px;height:${i.h}px`;
   return {
     w, h,
-    html: items.map((i) => tile(i.t[0], i.t[1], `abs ${i.vertical ? 'v' : ''}`, `style="${pos(i)}"`)).join('')
+    html: items.map((i) => tile(i.t[0], i.t[1], `abs ${i.h > i.w ? 'v' : ''}`, `style="${pos(i)}"`)).join('')
       + slots.map((s) => `<button class="slot" aria-label="ركّب هنا" style="${pos(s)}" onclick="playSide('${s.side}')"></button>`).join(''),
   };
 }
 
-function fit() {
+// يرسم داخل الطاولة ويوسّطها
+function draw(g) {
   const box = document.querySelector('.board'), stage = document.querySelector('.stage');
-  if (!stage || !+stage.dataset.w) return;
-  const w = +stage.dataset.w, h = +stage.dataset.h;
-  const k = Math.max(0.55, Math.min(1.2, box.clientWidth / w, box.clientHeight / h));
-  stage.style.zoom = k;
-  stage.style.marginTop = Math.max(0, (box.clientHeight / k - h) / 2) + 'px';
+  if (!box) return;
+  const b = board(g, box.clientWidth);
+  stage.innerHTML = b.html;
+  stage.style.width = b.w + 'px';
+  stage.style.height = b.h + 'px';
+  stage.style.left = Math.max(0, (box.clientWidth - b.w) / 2) + 'px';
+  stage.style.top = Math.max(0, (box.clientHeight - b.h) / 2) + 'px';
 }
-addEventListener('resize', fit);
+addEventListener('resize', () => { if (S && S.game) draw(S.game); });
 
 const key = (t) => `${t[0]}-${t[1]}`;
 function pick(k) {
@@ -248,14 +350,13 @@ function play() {
     if (g.last.points) info = `${who} +${g.last.points} ⭐ · ${info}`;
   }
 
-  const b = board(g);
   const old = document.querySelector('.board');
-  const scroll = old && [old.scrollLeft, old.scrollTop];
+  const scrollTop = old ? old.scrollTop : 0;
   app.innerHTML = `<div class="row"><small>غرفة ${S.code} · جولة ${g.round} · الهدف ${S.settings.target}</small>
     <small style="text-align:left">السحب: ${g.boneyard} <span id="clock"></span></small></div>
   <div class="row">${g.scores.map((v, i) => `<div class="p ${n === 4 ? 'team' + i : ''}">${teamName(i)}<br><b>${v}</b></div>`).join('')}</div>
   <div class="players">${order.map((s) => `<div class="p ${active(s) ? 'turn' : ''} ${S.players[s].online ? '' : 'off'}">${s === S.you ? 'أنت' : esc(S.players[s].name)} · ${S.players[s].count} قطع</div>`).join('')}</div>
-  <div class="board"><div class="stage" data-w="${b.w}" data-h="${b.h}" style="width:${b.w}px;height:${b.h}px">${b.html}</div></div>
+  <div class="board"><div class="stage"></div></div>
   <div class="info">${info}</div>
   <div class="hand">${g.hand.map((t) => {
     const k = key(t), ok = g.moves.some((m) => key(m.tile) === k);
@@ -267,10 +368,8 @@ function play() {
     ${S.you === S.host && g.phase === 'play' && !S.players[current].online ? `<button class="sec" onclick="send('autoplay')">العب عن المنقطع</button>` : ''}
   </div>
   ${g.phase !== 'play' ? summary(g) : ''}`;
-  fit();
-  // نحافظ على مكان التمرير، وأول مرة نوسّط الطاولة
-  const box = document.querySelector('.board');
-  [box.scrollLeft, box.scrollTop] = scroll || [(box.scrollWidth - box.clientWidth) / 2, 0];
+  draw(g);
+  document.querySelector('.board').scrollTop = scrollTop;
 }
 
 function summary(g) {
