@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>دومينو</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#0f4d35;color:#fff;min-height:100dvh;-webkit-tap-highlight-color:transparent}
+.wrap{max-width:720px;margin:auto;padding:12px;display:flex;flex-direction:column;gap:10px;min-height:100dvh}
+h1{text-align:center;margin:12px 0}
+.card{background:#ffffff14;border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+input,select,button,.btn{font:inherit;border:0;border-radius:10px;padding:10px 12px;min-height:44px}
+input,select{background:#fff;color:#111;width:100%}
+button,.btn{background:#f2c14e;color:#222;font-weight:700;cursor:pointer;text-align:center;text-decoration:none}
+button:disabled{opacity:.5;cursor:default}
+.sec{background:#ffffff26;color:#fff}
+.wa{background:#25d366;color:#05301a}
+.row{display:flex;gap:8px;align-items:center}
+.row>*{flex:1}
+.row .fit{flex:0 0 auto}
+label{display:grid;grid-template-columns:1fr 1.2fr;align-items:center;gap:8px}
+.code{font-size:36px;letter-spacing:6px;text-align:center;font-weight:800}
+.qr{width:180px;margin:auto;background:#fff;border-radius:10px;padding:6px;display:block}
+.players{display:flex;gap:6px;flex-wrap:wrap}
+.p{flex:1;min-width:90px;background:#0006;border-radius:10px;padding:6px 8px;text-align:center;border:2px solid transparent;font-size:14px}
+.p.turn{border-color:#f2c14e;background:#f2c14e33}
+.p.off{opacity:.45}
+.team0{box-shadow:inset 0 -4px #4ea8f2}.team1{box-shadow:inset 0 -4px #f2714e}
+.board{flex:1;min-height:260px;background:#0b3b29;border-radius:14px;overflow:auto;position:relative;direction:ltr}
+.stage{position:relative;margin:auto}
+.tile{background:#fdf8ec;border:1px solid #555;border-radius:5px;display:flex;overflow:hidden;box-shadow:0 2px 3px #0006;direction:ltr}
+.tile.v{flex-direction:column}
+.half{flex:1;display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);padding:8%;min-width:0;min-height:0}
+.half+.half{border-left:1px solid #777}
+.v .half+.half{border-left:0;border-top:1px solid #777}
+.half i{width:72%;aspect-ratio:1;border-radius:50%;background:#1b1b1b;place-self:center}
+.abs{position:absolute}
+.slot{position:absolute;border:2px dashed #f2c14e;background:#f2c14e44;border-radius:6px;cursor:pointer;padding:0;min-height:0}
+.hand{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;direction:ltr;min-height:86px}
+.hand .tile{width:40px;height:78px;cursor:pointer;transition:transform .12s;padding:0}
+.hand .dim{opacity:.4;cursor:default}
+.hand .sel{transform:translateY(-8px);outline:3px solid #f2c14e}
+.info{text-align:center;font-weight:700;min-height:24px}
+.toast{position:fixed;top:12px;left:12px;right:12px;margin:auto;max-width:400px;background:#c0392b;border-radius:10px;padding:10px;text-align:center;z-index:9}
+.over{position:fixed;inset:0;background:#000b;display:flex;align-items:center;justify-content:center;padding:16px;z-index:5;overflow:auto}
+.over .card{background:#14603f;width:100%;max-width:440px;max-height:100%;overflow:auto}
+.mini{display:flex;gap:3px;flex-wrap:wrap;direction:ltr}
+.mini .tile{width:22px;height:42px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<div class="toast" id="toast" hidden></div>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+const app = document.getElementById('app');
+let S = null, selected = null, deadline = null;
+const params = new URLSearchParams(location.search);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
+};
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2500);
+}
+function send(event, data, done) {
+  socket.emit(event, data, (r) => { if (r.error) toast(r.error); else if (done) done(r); });
+}
+function enter(event, data) {
+  const name = document.getElementById('name').value.trim();
+  if (!name) return toast('اكتب اسمك');
+  store.set('name', name);
+  send(event, { ...data, name }, saveSession);
+}
+function saveSession(r) {
+  store.set('session', JSON.stringify({ code: r.code, token: r.token }));
+  history.replaceState(null, '', `?room=${r.code}`);
+}
+function leave() {
+  store.del('session'); location.href = location.pathname;
+}
+
+socket.on('connect', () => {
+  let s = null;
+  try { s = JSON.parse(store.get('session')); } catch {}
+  const wanted = params.get('room');
+  if (s && (!wanted || wanted === s.code)) {
+    socket.emit('resume', s, (r) => { if (r.error) { store.del('session'); S = null; home(); } });
+  } else home();
+});
+socket.on('disconnect', () => toast('انقطع الاتصال، نحاول نرجع...'));
+socket.on('kicked', () => { store.del('session'); location.href = location.pathname; });
+socket.on('state', (state) => {
+  S = state;
+  deadline = S.game && S.game.timeLeft != null ? Date.now() + S.game.timeLeft : null;
+  render();
+});
+
+function home() {
+  const room = params.get('room') || '';
+  app.innerHTML = `<h1>دومينو</h1>
+  <div class="card">
+    <input id="name" maxlength="14" placeholder="اسمك" value="${esc(store.get('name') || '')}">
+    ${room ? '' : `<button onclick="enter('create', {})">افتح غرفة جديدة</button>`}
+  </div>
+  <div class="card">
+    <input id="code" inputmode="numeric" maxlength="5" placeholder="رقم الغرفة" value="${esc(room)}">
+    <button onclick="enter('join', { code: document.getElementById('code').value.trim() })">ادخل الغرفة</button>
+  </div>
+  ${room ? '<button class="sec" onclick="leave()">افتح غرفة جديدة بدالها</button>' : ''}`;
+}
+
+function select(key, value, options) {
+  const dis = S.you !== S.host ? 'disabled' : '';
+  return `<select ${dis} onchange="send('settings', { ${key}: this.value })">${options
+    .map(([v, t]) => `<option value="${v}" ${String(value) === String(v) ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+}
+
+function lobby() {
+  const s = S.settings, isHost = S.you === S.host;
+  const link = `${location.origin}${location.pathname}?room=${S.code}`;
+  const wa = `https://wa.me/?text=${encodeURIComponent(`تعال العب دومينو معي\nرقم الغرفة: ${S.code}\n${link}`)}`;
+  app.innerHTML = `<div class="card">
+    <div>رقم الغرفة</div><div class="code">${S.code}</div>
+    <img class="qr" alt="باركود الدخول" src="/qr?text=${encodeURIComponent(link)}">
+    <div class="row"><a class="btn wa" target="_blank" rel="noopener" href="${wa}">شارك بالواتساب</a>
+    <button class="sec" onclick="navigator.clipboard?.writeText('${link}').then(()=>toast('تم النسخ'))">انسخ الرابط</button></div>
+  </div>
+  <div class="card"><b>اللاعبين (${S.players.length}/4)</b>
+    ${S.players.map((p, i) => `<div class="row p ${S.players.length === 4 ? 'team' + (i % 2) : ''} ${p.online ? '' : 'off'}">
+      <span>${esc(p.name)}${i === S.host ? ' 👑' : ''}${i === S.you ? ' (أنت)' : ''}</span>
+      ${isHost && i > 0 ? `<button class="sec fit" onclick="send('swap',{seat:${i}})">▲</button>` : ''}
+      ${isHost && i !== S.host ? `<button class="sec fit" onclick="send('kick',{seat:${i}})">✕</button>` : ''}
+    </div>`).join('')}
+    ${S.players.length === 4 ? '<small>اللي لهم نفس اللون فريق واحد. رتبهم بالسهم.</small>' : ''}
+  </div>
+  <div class="card"><b>الإعدادات</b>
+    <label>نوع اللعب ${select('mode', s.mode, [['classic', 'كلاسيك'], ['american', 'أمريكاني (الخمسات)']])}</label>
+    ${s.mode === 'american' ? `<label>جهات أول دبل ${select('branches', s.branches, [[2, 'جهتين'], [4, '4 جهات']])}</label>` : ''}
+    <label>مجموع الفوز <input type="number" min="10" max="1000" value="${s.target}" ${isHost ? '' : 'disabled'} onchange="send('settings',{target:this.value})"></label>
+    <label>إذا ما عندك قطعة ${select('drawMode', s.drawMode, [['draw', 'تسحب لين تركب'], ['pass', 'تدق بدون سحب']])}</label>
+    <label>حساب القفلة (4 لاعبين) ${select('blockRule', s.blockRule, [['team', 'مجموع الفريق'], ['player', 'أقل لاعب']])}</label>
+    <label>وقت الدور ${select('timer', s.timer, [[0, 'مفتوح'], [15, '15 ثانية'], [30, '30 ثانية'], [60, '60 ثانية']])}</label>
+  </div>
+  ${isHost ? `<button onclick="send('start')" ${S.players.length < 2 ? 'disabled' : ''}>ابدأ اللعب</button>` : '<div class="info">ننتظر صاحب الغرفة يبدأ...</div>'}
+  <button class="sec" onclick="leave()">خروج</button>`;
+}
+
+const PIPS = [[], [4], [2, 6], [2, 4, 6], [0, 2, 6, 8], [0, 2, 4, 6, 8], [0, 2, 3, 5, 6, 8]];
+const half = (n) => `<div class="half">${Array.from({ length: 9 }, (_, i) => (PIPS[n].includes(i) ? '<i></i>' : '<span></span>')).join('')}</div>`;
+const tile = (a, b, cls = '', attr = '') => `<div class="tile ${cls}" ${attr}>${half(a)}${half(b)}</div>`;
+
+// يرسم السلسلة أفقياً، والجهتين العلوية والسفلية من أول دبل
+function board(g) {
+  const U = 28, items = [], slots = [];
+  const add = (x, y, w, h, t, vertical) => items.push({ x, y, w, h, t, vertical });
+  let x = 0, spinX = 0;
+  g.chain.forEach((t, i) => {
+    const d = t[0] === t[1], w = d ? U : 2 * U, h = d ? 2 * U : U;
+    add(x, -h / 2, w, h, t, d);
+    if (i === g.spinner) spinX = x + w / 2;
+    x += w + 2;
+  });
+  const arm = (list, dir) => {
+    let y = dir * U;
+    for (const [inner, outer] of list) {
+      const d = inner === outer, w = d ? 2 * U : U, h = d ? U : 2 * U;
+      add(spinX - w / 2, dir < 0 ? y - h : y, w, h, dir < 0 ? [outer, inner] : [inner, outer], !d);
+      y += dir * (h + 2);
+    }
+    return y;
+  };
+  const upY = arm(g.up, -1), downY = arm(g.down, 1);
+
+  if (selected && g.canAct) {
+    for (const m of g.moves.filter((m) => key(m.tile) === selected)) {
+      if (m.side === 'first') slots.push({ x: -U, y: -U / 2, w: 2 * U, h: U, side: m.side });
+      if (m.side === 'left') slots.push({ x: -2 * U - 4, y: -U / 2, w: 2 * U, h: U, side: m.side });
+      if (m.side === 'right') slots.push({ x, y: -U / 2, w: 2 * U, h: U, side: m.side });
+      if (m.side === 'up') slots.push({ x: spinX - U / 2, y: upY - 2 * U, w: U, h: 2 * U, side: m.side });
+      if (m.side === 'down') slots.push({ x: spinX - U / 2, y: downY, w: U, h: 2 * U, side: m.side });
+    }
+  }
+  const all = [...items, ...slots];
+  if (!all.length) return { html: '', w: 0, h: 0 };
+  const minX = Math.min(...all.map((i) => i.x)) - 8, minY = Math.min(...all.map((i) => i.y)) - 8;
+  const w = Math.max(...all.map((i) => i.x + i.w)) - minX + 8;
+  const h = Math.max(...all.map((i) => i.y + i.h)) - minY + 8;
+  const pos = (i) => `left:${i.x - minX}px;top:${i.y - minY}px;width:${i.w}px;height:${i.h}px`;
+  return {
+    w, h,
+    html: items.map((i) => tile(i.t[0], i.t[1], `abs ${i.vertical ? 'v' : ''}`, `style="${pos(i)}"`)).join('')
+      + slots.map((s) => `<button class="slot" aria-label="ركّب هنا" style="${pos(s)}" onclick="playSide('${s.side}')"></button>`).join(''),
+  };
+}
+
+function fit() {
+  const box = document.querySelector('.board'), stage = document.querySelector('.stage');
+  if (!stage || !+stage.dataset.w) return;
+  const w = +stage.dataset.w, h = +stage.dataset.h;
+  const k = Math.max(0.55, Math.min(1.2, box.clientWidth / w, box.clientHeight / h));
+  stage.style.zoom = k;
+  stage.style.marginTop = Math.max(0, (box.clientHeight / k - h) / 2) + 'px';
+}
+addEventListener('resize', fit);
+
+const key = (t) => `${t[0]}-${t[1]}`;
+function pick(k) {
+  const g = S.game;
+  const moves = g.moves.filter((m) => key(m.tile) === k);
+  if (!moves.length) return;
+  selected = k;
+  // إذا ما في إلا مكان واحد تنلعب على طول
+  if (moves.length === 1) return playSide(moves[0].side);
+  render();
+}
+function playSide(side) {
+  const tileValue = selected.split('-').map(Number);
+  selected = null;
+  send('play', { tile: tileValue, side });
+}
+
+const teamName = (i) => S.game.teams[i].map((s) => esc(S.players[s].name)).join(' و ');
+
+function play() {
+  const g = S.game, n = S.players.length;
+  if (!g.moves.some((m) => key(m.tile) === selected)) selected = null;
+  const order = Array.from({ length: n }, (_, i) => (S.you + i) % n);
+  const active = (s) => g.phase === 'play' && (g.turn === null ? g.starters.includes(s) : g.turn === s);
+  const stuck = g.canAct && !g.moves.length;
+  const canDraw = stuck && S.settings.drawMode === 'draw' && g.boneyard > 0;
+  const current = g.turn === null ? g.starters[0] : g.turn;
+
+  let info = g.turn === null ? (g.canAct ? 'فريقك يبدأ، اللي يلعب أول يبدأ' : 'ننتظر الفريق الفائز يبدأ')
+    : g.canAct ? (selected ? 'اختار مكان القطعة' : 'دورك') : `دور ${esc(S.players[g.turn].name)}`;
+  if (g.last) {
+    const who = esc(S.players[g.last.seat].name);
+    if (g.last.type === 'pass') info = `${who} دق ✋ · ${info}`;
+    if (g.last.type === 'draw') info = `${who} سحب · ${info}`;
+    if (g.last.points) info = `${who} +${g.last.points} ⭐ · ${info}`;
+  }
+
+  const b = board(g);
+  const old = document.querySelector('.board');
+  const scroll = old && [old.scrollLeft, old.scrollTop];
+  app.innerHTML = `<div class="row"><small>غرفة ${S.code} · جولة ${g.round} · الهدف ${S.settings.target}</small>
+    <small style="text-align:left">السحب: ${g.boneyard} <span id="clock"></span></small></div>
+  <div class="row">${g.scores.map((v, i) => `<div class="p ${n === 4 ? 'team' + i : ''}">${teamName(i)}<br><b>${v}</b></div>`).join('')}</div>
+  <div class="players">${order.map((s) => `<div class="p ${active(s) ? 'turn' : ''} ${S.players[s].online ? '' : 'off'}">${s === S.you ? 'أنت' : esc(S.players[s].name)} · ${S.players[s].count} قطع</div>`).join('')}</div>
+  <div class="board"><div class="stage" data-w="${b.w}" data-h="${b.h}" style="width:${b.w}px;height:${b.h}px">${b.html}</div></div>
+  <div class="info">${info}</div>
+  <div class="hand">${g.hand.map((t) => {
+    const k = key(t), ok = g.moves.some((m) => key(m.tile) === k);
+    return tile(t[0], t[1], `v ${g.canAct && !ok ? 'dim' : ''} ${selected === k ? 'sel' : ''}`, `role="button" onclick="pick('${k}')"`);
+  }).join('')}</div>
+  <div class="row">
+    ${canDraw ? `<button onclick="send('draw')">اسحب</button>` : ''}
+    ${stuck && !canDraw ? `<button onclick="send('pass')">دق ✋</button>` : ''}
+    ${S.you === S.host && g.phase === 'play' && !S.players[current].online ? `<button class="sec" onclick="send('autoplay')">العب عن المنقطع</button>` : ''}
+  </div>
+  ${g.phase !== 'play' ? summary(g) : ''}`;
+  fit();
+  // نحافظ على مكان التمرير، وأول مرة نوسّط الطاولة
+  const box = document.querySelector('.board');
+  [box.scrollLeft, box.scrollTop] = scroll || [(box.scrollWidth - box.clientWidth) / 2, 0];
+}
+
+function summary(g) {
+  const r = g.result;
+  const title = g.phase === 'gameOver' ? `🏆 الفايز: ${teamName(g.winner)}`
+    : r.team === null ? 'قفلة وتعادل، ما في نقاط'
+    : `${r.reason === 'domino' ? 'دومينو!' : 'قفلة!'} ${teamName(r.team)} +${r.points}`;
+  return `<div class="over"><div class="card"><h2>${title}</h2>
+    ${g.hands.map((h, s) => `<div><small>${esc(S.players[s].name)} (${h.reduce((a, t) => a + t[0] + t[1], 0)})</small>
+      <div class="mini">${h.map((t) => tile(t[0], t[1], 'v')).join('')}</div></div>`).join('')}
+    ${g.scores.map((v, i) => `<div class="row"><span>${teamName(i)}</span><b class="fit">${v}</b></div>`).join('')}
+    ${g.phase === 'roundEnd' ? `<button onclick="send('next')">الجولة التالية</button>`
+      : S.you === S.host ? `<button onclick="send('again')">لعبة جديدة</button>` : '<div class="info">ننتظر صاحب الغرفة</div>'}
+  </div></div>`;
+}
+
+function render() {
+  if (!S.game) { selected = null; lobby(); } else play();
+}
+
+setInterval(() => {
+  const c = document.getElementById('clock');
+  if (c) c.textContent = deadline ? `· ⏱ ${Math.max(0, Math.ceil((deadline - Date.now()) / 1000))}` : '';
+}, 250);
+</script>
+</body>
+</html>
